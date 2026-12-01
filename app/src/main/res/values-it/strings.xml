@@ -512,4 +512,10 @@
     <string name="notification_casting_count">Trasmettendo a %1$d dispositivi</string>
     <string name="notification_error">Errore di connessione</string>
     <string name="notification_sendspin_ready">Pronto: %1$s avvia lo stream quando riproduce questo ingresso</string>
+    <string name="contributors">Collaboratori</string>
+    <string name="contributors_desc">Grazie a tutti quelli che aiutano AriaCast</string>
+    <string name="contributors_title">Grazie!</string>
+    <string name="contributors_message">AriaCast esiste grazie alle persone che le dedicano il loro tempo: gli sviluppatori che scrivono e revisionano il codice, i traduttori che portano l\'app in più lingue e tutti quelli che segnalano bug, provano le build e condividono idee.\n\nGrazie, ogni contributo rende AriaCast migliore.</string>
+    <string name="contributors_code">Collaboratori al codice</string>
+    <string name="contributors_translations">Traduttori</string>
 </resources>
