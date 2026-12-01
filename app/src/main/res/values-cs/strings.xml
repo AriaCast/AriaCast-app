@@ -1,3 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="update_available_message">Verze%1$s je připravena. Chceš jí stáhnout a nainstalovat?\n\n%2$s</string>
+    <string name="update_available_title">Nová verze k dispozici</string>
+    <string name="download">Stažení</string>
+    <string name="later">Později</string>
+    <string name="up_to_date_title">Aktuální</string>
+    <string name="up_to_date_message">Již používáte nejnovější verzi.</string>
+    <string name="ok">OK</string>
+    <string name="update_failed_title">Kontrola aktualizací selhala</string>
+    <string name="update_failed_message">Nepodařilo se připojit ke službě GitHub pro kontrolu aktualizací.</string>
+    <string name="media_projection_denied">Oprávnění k záznamu obrazovky bylo odepřeno.</string>
+    <string name="record_audio_permission_required">Pro snímání a přenos zvuku je vyžadováno oprávnění k mikrofonu.</string>
+    <string name="record_audio_permission_permanently_denied">Aplikace AriaCast potřebuje ke snímání a přenosu zvuku přístup k mikrofonu, který byl ale odepřen. Udělte jej v Nastavení.</string>
+    <string name="notification_access_required_title">Vyžadován přístup k oznámením</string>
 </resources>
