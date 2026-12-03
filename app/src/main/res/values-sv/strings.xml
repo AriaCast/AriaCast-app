@@ -436,8 +436,8 @@
     <string name="sendspin_receive">Music Assistant (Sendspin)</string>
     <string name="sendspin_receive_desc">Låt Music Assistant spela på den här enheten</string>
     <string name="sendspin_inactive">Inte aktiv</string>
-    <string name="sendspin_inactive_desc">Slå på Liveingång, eller Music Assistant under Ta emot</string>
-    <string name="sendspin_live_input">Liveingång</string>
+    <string name="sendspin_inactive_desc">Slå på Live-ingång eller Music Assistant under Ta emot</string>
+    <string name="sendspin_live_input">Live-ingång</string>
     <string name="sendspin_live_input_desc">Music Assistant kan spela det du skickar till den. Kräver parkoppling.</string>
     <string name="sendspin_waiting">Väntar på att Music Assistant ska ansluta…</string>
     <string name="sendspin_connected_paired">Ansluten till %1$s (parkopplad)</string>
@@ -445,7 +445,7 @@
     <string name="sendspin_source_streaming">Skickar den här enhetens ljud till %1$s</string>
     <string name="sendspin_pair">Parkoppla med Music Assistant</string>
     <string name="sendspin_pair_row_desc">Token att ange eller skanna i Music Assistant</string>
-    <string name="sendspin_pair_desc">Lägg till den här enheten i Music Assistant och ange eller skanna den här parkopplingstoken. Parkoppling krävs för att använda den här enhetens ljud som Liveingång.</string>
+    <string name="sendspin_pair_desc">I Music Assistant lägger du till den här enheten och anger eller skannar parkopplingstoken. Parkoppling krävs för att använda ljudet från den här enheten som Live-ingång.</string>
     <string name="sendspin_pair_secret">Håll den privat: alla med den här token kan parkoppla med den här enheten.</string>
     <string name="sendspin_copied">Token kopierad</string>
     <string name="sendspin_unpaired">Tillåt servrar som inte är parkopplade</string>
