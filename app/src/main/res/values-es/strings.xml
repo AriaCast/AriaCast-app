@@ -297,7 +297,7 @@
     <string name="lyrics_off">Mostrar letra</string>
     <string name="lyrics_privacy">Las letras vienen de lrclib.net: al activarlas se envían allí el título, el artista y el álbum.</string>
     <string name="lyrics_none">No se encontró la letra de esta canción.</string>
-    <string name="ma_title">Music Assistant</string>
+    <string name="ma_title">Asistente Musical</string>
     <string name="ma_pick_player">Elige qué reproductor de Music Assistant reproduce este teléfono:</string>
     <string name="ma_needs_auth">Inicia sesión en Music Assistant para elegir un reproductor.</string>
     <string name="ma_sign_in">Iniciar sesión</string>
@@ -364,8 +364,8 @@
     <string name="video_failed">No se pudo reproducir: %1$s</string>
     <string name="video_notification">Una TV reproduce un vídeo de este dispositivo</string>
     <string name="copy">Copiar</string>
-    <string name="sendspin_title">Music Assistant (Sendspin)</string>
-    <string name="sendspin_receive">Music Assistant (Sendspin)</string>
+    <string name="sendspin_title">Asistente Musical (Sendspin)</string>
+    <string name="sendspin_receive">Asistente Musical (Sendspin)</string>
     <string name="sendspin_receive_desc">Permitir que Music Assistant reproduzca aquí</string>
     <string name="sendspin_inactive">Inactivo</string>
     <string name="sendspin_inactive_desc">Activa Entrada en vivo, o Music Assistant en Recibir</string>
