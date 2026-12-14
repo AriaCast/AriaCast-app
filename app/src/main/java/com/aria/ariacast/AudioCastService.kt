@@ -7,7 +7,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
@@ -21,6 +23,7 @@ import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.media.MediaMetadata
 import android.media.projection.MediaProjection
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -30,13 +33,21 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import android.support.v4.media.session.MediaSessionCompat
+import com.aria.ariacast.volume.CastRouteSession
+import com.aria.ariacast.volume.CastRouteState
+import com.aria.ariacast.volume.LocalVolumeFallback
+import com.aria.ariacast.volume.VolumeKeyPolicy
 import io.ktor.client.*
 import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.*
@@ -169,6 +180,17 @@ class AudioCastService : Service() {
     private var dacpServer: DacpServer? = null
     private var dacpRegistration: NsdManager.RegistrationListener? = null
     private var volumeProvider: VolumeProvider? = null
+    /** MediaRouter2 routing session for the cast target (Android 11+), see [CastRouteSession]. */
+    private var castRouteSession: Any? = null
+    private var routingControllerId: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    /** What the source app last showed, mirrored onto AriaCast's session by [reassertVolumeSession]. */
+    private var mirroredMetadata: MediaMetadata? = null
+    private var mirroredSourceState: PlaybackState? = null
+    private var pendingReassertReason: String? = null
+    private val reassertRunnable = Runnable { performReassert() }
+    private val localVolumeFallback = LocalVolumeFallback(FALLBACK_PARK_LEVEL)
+    private var localVolumeReceiver: BroadcastReceiver? = null
     private var volumeBeforeMute = -1
     @Volatile private var lastPlayingState: Boolean? = null
     
@@ -624,8 +646,9 @@ class AudioCastService : Service() {
             // Playback capture happens before the volume is applied, so muting the phone
             // avoids hearing everything twice without silencing the capture.
             originalVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, FALLBACK_PARK_LEVEL, 0)
             mutedForSource = true
+            if (mediaSession != null) startLocalVolumeFallback()
         }
 
         sessionScope.launch {
@@ -1834,6 +1857,7 @@ class AudioCastService : Service() {
         val p = percent.coerceIn(0, 100)
         sharedPreferences.edit().putInt(KEY_RECEIVER_VOLUME, p).apply()
         _volumePercent.value = p
+        CastRouteState.setVolume(percentToSteps(p))
         val dB = AirPlayVolume.percentToDb(p)
         Log.d(TAG, "Setting receiver volume to $p% ($dB dB)")
         scope.launch {
@@ -1877,6 +1901,7 @@ class AudioCastService : Service() {
         sharedPreferences.edit().putInt(KEY_RECEIVER_VOLUME, p).apply()
         _volumePercent.value = p
         volumeProvider?.currentVolume = percentToSteps(p)
+        CastRouteState.setVolume(percentToSteps(p))
         PacketLogger.log(PacketDirection.IN, PacketType.CONTROL, "Receiver volume changed to $p%")
     }
 
@@ -2287,15 +2312,20 @@ class AudioCastService : Service() {
         val destinations = _activeDestinations.value.toList()
         val teardownJobs = stopRemoteSessions(destinations)
         releaseWakeLock()
+        // The fallback observer goes first, so the restore below is never taken for a key press.
+        stopLocalVolumeFallback()
         stopVolumeSession()
 
-        // Restore volume only if we muted it and the user didn't change it during casting
+        // Restore volume only if we muted it and the user didn't change it during casting.
+        // mutedForSource is cleared before the restore, so this runs exactly once.
         if (mutedForSource) {
+            mutedForSource = false
             val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            if (currentVolume == 0) {
+            if (currentVolume == FALLBACK_PARK_LEVEL) {
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, originalVolume, 0)
             }
-            mutedForSource = false
+            PacketLogger.log(PacketDirection.OUT, PacketType.CONTROL,
+                "Phone volume restored to $originalVolume (was $currentVolume)")
         }
         
         currentSource?.release()
@@ -2368,8 +2398,16 @@ class AudioCastService : Service() {
         wakeLock = null
     }
 
-    /** Start a MediaSession with a remote VolumeProvider so the phone's
-     *  hardware volume buttons control the AirPlay receiver volume. */
+    /**
+     * Starts a MediaSession with a remote VolumeProvider so the phone's hardware volume keys
+     * control the receivers (issues #68/#70). Three things keep the keys coming here:
+     *  - on Android 11+, a MediaRouter2 routing session for the cast target (needed on 12L-15
+     *    devices that don't allow remote-session volume otherwise, see CastRouteProviderService);
+     *  - [reassertVolumeSession], which takes the top of the session stack back each time the
+     *    source app takes it (a track change, play after pause);
+     *  - the local stream fallback ([startLocalVolumeFallback]) for keys that still land on
+     *    the phone's own music stream.
+     */
     private fun startVolumeSession() {
         val session = MediaSession(this, "AriaCast")
 
@@ -2380,15 +2418,12 @@ class AudioCastService : Service() {
             MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
         )
 
-        session.setPlaybackState(PlaybackState.Builder()
-            .setState(PlaybackState.STATE_PLAYING, 0, 1f)
-            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
-            .build())
+        session.setPlaybackState(buildSessionState(PlaybackState.STATE_PLAYING))
 
         // This session exists for volume-key routing, but while the music app is paused the
         // system promotes it to media-button target too (headset keys, lock screen, quick
-        // settings). Forward everything to the app that is actually playing; never stop the cast.
+        // settings). Forward everything to the app that is actually playing; never stop the cast
+        // (except for the explicit Stop custom action shown in the media controls).
         session.setCallback(object : MediaSession.Callback() {
             override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                 @Suppress("DEPRECATION")
@@ -2405,40 +2440,238 @@ class AudioCastService : Service() {
             override fun onStop() = sendMediaCommand(MediaCommand.PAUSE)
             override fun onSkipToNext() = sendMediaCommand(MediaCommand.NEXT)
             override fun onSkipToPrevious() = sendMediaCommand(MediaCommand.PREVIOUS)
+            override fun onCustomAction(action: String, extras: android.os.Bundle?) {
+                // Posted: stopping releases this very session.
+                if (action == CUSTOM_ACTION_STOP_CAST) mainHandler.post { stopCasting() }
+            }
         })
 
-        // Receiver volume in VOLUME_STEPS steps (AirPlay: 1 dB per step over -30..0 dB,
-        // step 0 = mute), starting from the level used last time.
-        val provider = object : VolumeProvider(
-            VOLUME_CONTROL_ABSOLUTE, VOLUME_STEPS, percentToSteps(receiverVolumePercent())
-        ) {
-            override fun onSetVolumeTo(volume: Int) {
-                val v = volume.coerceIn(0, VOLUME_STEPS)
-                setCurrentVolume(v)
-                setReceiverVolumePercent(stepsToPercent(v))
-            }
+        mediaSession = session
+        installVolumeProvider(null)
+        session.isActive = true
 
-            override fun onAdjustVolume(direction: Int) {
-                if (direction == AudioManager.ADJUST_TOGGLE_MUTE) { toggleReceiverMute(); return }
-                val v = (currentVolume + direction).coerceIn(0, VOLUME_STEPS)
-                setCurrentVolume(v)
-                setReceiverVolumePercent(stepsToPercent(v))
+        val destinations = _activeDestinations.value
+        val api = Build.VERSION.SDK_INT
+        if (api >= Build.VERSION_CODES.R) {
+            CastRouteState.volumeRequestListener = { steps -> onRouteVolumeRequest(steps) }
+            CastRouteState.set(CastRouteState.Target(
+                name = serverName ?: getString(R.string.app_name),
+                group = destinations.size > 1,
+                volume = percentToSteps(receiverVolumePercent()),
+            ))
+            castRouteSession = CastRouteSession(this) { id -> onRoutingController(id) }.also { it.start() }
+        }
+        // Android 12 (API 31) never gives the volume keys to a remote session, whatever the app
+        // does: there only the in-app keys and the local stream fallback can work.
+        val note = if (api == Build.VERSION_CODES.S) " - Android 12 never routes keys to remote sessions, fallback only" else ""
+        logVolumeKeys("Volume session started (API $api, ${destinations.size} receiver(s))$note")
+        updateNotification()
+    }
+
+    /** (Re)attaches a VolumeProvider; with [controlId] it is tied to the routing session (Android 11+). */
+    private fun installVolumeProvider(controlId: String?) {
+        val session = mediaSession ?: return
+        // Receiver volume in VOLUME_STEPS steps (AirPlay: 1 dB per step over -30..0 dB,
+        // step 0 = mute), starting from the current level.
+        val initial = percentToSteps(receiverVolumePercent())
+        val provider = if (controlId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, VOLUME_STEPS, initial, controlId) {
+                override fun onSetVolumeTo(volume: Int) = onProviderSetVolume(this, volume)
+                override fun onAdjustVolume(direction: Int) = onProviderAdjust(this, direction)
+            }
+        } else {
+            object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, VOLUME_STEPS, initial) {
+                override fun onSetVolumeTo(volume: Int) = onProviderSetVolume(this, volume)
+                override fun onAdjustVolume(direction: Int) = onProviderAdjust(this, direction)
             }
         }
         volumeProvider = provider
         session.setPlaybackToRemote(provider)
+    }
 
-        session.isActive = true
-        mediaSession = session
-        Log.d(TAG, "Volume session started — hardware keys route to receiver")
+    private fun onProviderSetVolume(provider: VolumeProvider, volume: Int) {
+        val v = volume.coerceIn(0, VOLUME_STEPS)
+        localVolumeFallback.onProviderEvent(v - provider.currentVolume, SystemClock.elapsedRealtime())
+        logVolumeKeys("VolumeProvider: set ${provider.currentVolume} -> $v/$VOLUME_STEPS")
+        provider.currentVolume = v
+        setReceiverVolumePercent(stepsToPercent(v))
+    }
+
+    private fun onProviderAdjust(provider: VolumeProvider, direction: Int) {
+        if (direction == AudioManager.ADJUST_TOGGLE_MUTE) {
+            logVolumeKeys("VolumeProvider: toggle mute")
+            toggleReceiverMute(); return
+        }
+        localVolumeFallback.onProviderEvent(direction, SystemClock.elapsedRealtime())
+        val v = (provider.currentVolume + direction).coerceIn(0, VOLUME_STEPS)
+        logVolumeKeys("VolumeProvider: adjust ${if (direction > 0) "+" else ""}$direction -> $v/$VOLUME_STEPS")
+        provider.currentVolume = v
+        setReceiverVolumePercent(stepsToPercent(v))
+    }
+
+    /** The system volume UI moved the route/session slider (0..VOLUME_STEPS). */
+    private fun onRouteVolumeRequest(steps: Int) {
+        val provider = volumeProvider
+        if (provider != null) onProviderSetVolume(provider, steps)
+        else setReceiverVolumePercent(stepsToPercent(steps))
+    }
+
+    /** The routing session is ready ([id]) or gone (null): re-tie the VolumeProvider to it. */
+    private fun onRoutingController(id: String?) {
+        if (mediaSession == null || id == routingControllerId) return
+        routingControllerId = id
+        installVolumeProvider(id)
+        if (id != null) {
+            logVolumeKeys("VolumeProvider bound to routing session $id")
+            reassertVolumeSession(null, null, "routing session ready")
+        }
+    }
+
+    private fun buildSessionState(state: Int, positionMs: Long = 0L, speed: Float = 1f): PlaybackState =
+        PlaybackState.Builder()
+            .setState(state, positionMs, speed)
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+            .addCustomAction(PlaybackState.CustomAction.Builder(
+                CUSTOM_ACTION_STOP_CAST, getString(R.string.stop), R.drawable.ic_tile_icon).build())
+            .build()
+
+    /**
+     * Called by MediaNotificationListener when the source app's session changes. Mirrors its
+     * metadata and position onto AriaCast's session and, when [reason] is given (the source
+     * just took the top of the session stack: a transition into PLAYING, a skip, a new
+     * track), takes the top back with a real state transition, so the volume keys keep
+     * reaching the receiver. A plain PLAYING -> PLAYING refresh would not move the session.
+     * Calls within [REASSERT_DEBOUNCE_MS] are merged. Main thread or any thread.
+     */
+    fun reassertVolumeSession(metadata: MediaMetadata?, sourceState: PlaybackState?, reason: String?) {
+        mainHandler.post {
+            if (mediaSession == null) return@post
+            if (metadata != null) mirroredMetadata = metadata
+            if (sourceState != null) mirroredSourceState = sourceState
+            if (reason != null) pendingReassertReason = reason
+            mainHandler.removeCallbacks(reassertRunnable)
+            mainHandler.postDelayed(reassertRunnable, REASSERT_DEBOUNCE_MS)
+        }
+    }
+
+    private fun performReassert() {
+        val session = mediaSession ?: return
+        val reason = pendingReassertReason
+        pendingReassertReason = null
+        mirroredMetadata?.let {
+            try { session.setMetadata(it) } catch (e: RuntimeException) { Log.w(TAG, "Could not mirror source metadata", e) }
+        }
+
+        // Always PLAYING, so the session stays active (and the keys keep coming) while the
+        // source is paused; a paused source shows as speed 0 so the progress bar stands still.
+        val src = mirroredSourceState
+        val sourcePlaying = src?.state == PlaybackState.STATE_PLAYING
+        val position = when {
+            src == null -> 0L
+            sourcePlaying -> src.position + ((SystemClock.elapsedRealtime() - src.lastPositionUpdateTime) * src.playbackSpeed).toLong()
+            else -> src.position
+        }.coerceAtLeast(0L)
+        val speed = if (src == null) 1f else if (sourcePlaying) src.playbackSpeed else 0f
+
+        if (reason != null) {
+            // SKIPPING_TO_NEXT always moves a session to the top, and SKIPPING_TO_NEXT ->
+            // PLAYING moves it again; the session is active the whole time.
+            session.setPlaybackState(buildSessionState(VolumeKeyPolicy.REASSERT_VIA_STATE, position, 0f))
+            session.setPlaybackState(buildSessionState(PlaybackState.STATE_PLAYING, position, speed))
+            logVolumeKeys("Re-assert volume session: $reason")
+        } else {
+            session.setPlaybackState(buildSessionState(PlaybackState.STATE_PLAYING, position, speed))
+        }
     }
 
     private fun stopVolumeSession() {
+        mainHandler.removeCallbacks(reassertRunnable)
+        pendingReassertReason = null
+        mirroredMetadata = null
+        mirroredSourceState = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            (castRouteSession as? CastRouteSession)?.stop()
+            CastRouteState.volumeRequestListener = null
+            CastRouteState.set(null)
+        }
+        castRouteSession = null
+        routingControllerId = null
+        val hadSession = mediaSession != null
         volumeProvider = null
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
-        Log.d(TAG, "Volume session stopped")
+        if (hadSession) logVolumeKeys("Volume session stopped - volume keys back to the phone")
+    }
+
+    /** True while the hardware volume keys belong to the receivers (used by MainActivity). */
+    val routesVolumeKeys: Boolean get() = mediaSession != null
+
+    /** A volume key pressed while AriaCast is on screen: one receiver step. */
+    fun onForegroundVolumeKey(direction: Int) {
+        logVolumeKeys("In-app volume key ${if (direction > 0) "up" else "down"}")
+        adjustReceiverVolumeSteps(direction)
+    }
+
+    /**
+     * Fallback for volume keys that reach the phone's own music stream anyway (another
+     * session took the keys, or Android 12): while the phone is parked at
+     * [FALLBACK_PARK_LEVEL] for system-audio capture, every change of that stream is turned
+     * into receiver steps and the stream is put back, so local playback stays muted (#68).
+     * A down key with the stream already at 0 changes nothing and cannot be seen here.
+     */
+    private fun startLocalVolumeFallback() {
+        if (localVolumeReceiver != null) return
+        localVolumeFallback.reset()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
+                if (!mutedForSource || localVolumeReceiver !== this) return
+                val current = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
+                val previous = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
+                if (current < 0 || previous < 0) return
+                onLocalMusicVolumeChanged(previous, current)
+            }
+        }
+        localVolumeReceiver = receiver
+        ContextCompat.registerReceiver(this, receiver, IntentFilter(VOLUME_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+        logVolumeKeys("Local volume fallback armed (phone parked at $FALLBACK_PARK_LEVEL)")
+    }
+
+    private fun onLocalMusicVolumeChanged(previous: Int, current: Int) {
+        val decision = localVolumeFallback.onLocalVolumeChanged(previous, current, SystemClock.elapsedRealtime())
+        when (decision) {
+            is LocalVolumeFallback.Decision.Ignore -> return
+            is LocalVolumeFallback.Decision.Duplicate ->
+                logVolumeKeys("Fallback: phone volume $previous -> $current already counted by VolumeProvider, restoring")
+            is LocalVolumeFallback.Decision.Apply -> {
+                if (kotlin.math.abs(decision.delta) > FALLBACK_MAX_KEY_DELTA) {
+                    // Too big for a key press: a slider drag or an output device change.
+                    logVolumeKeys("Fallback: phone volume $previous -> $current (not a key press), restoring")
+                } else {
+                    logVolumeKeys("Fallback: volume key hit the phone ($previous -> $current), receiver ${if (decision.delta > 0) "+" else ""}${decision.delta}")
+                    adjustReceiverVolumeSteps(decision.delta)
+                }
+            }
+        }
+        if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != FALLBACK_PARK_LEVEL) {
+            localVolumeFallback.willRestore()
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, FALLBACK_PARK_LEVEL, 0)
+        }
+    }
+
+    private fun stopLocalVolumeFallback() {
+        val receiver = localVolumeReceiver ?: return
+        localVolumeReceiver = null
+        try { unregisterReceiver(receiver) } catch (_: IllegalArgumentException) {}
+        localVolumeFallback.reset()
+        logVolumeKeys("Local volume fallback disarmed")
+    }
+
+    private fun logVolumeKeys(message: String) {
+        Log.d(TAG, message)
+        PacketLogger.log(PacketDirection.IN, PacketType.CONTROL, "Volume keys: $message")
     }
 
     private fun stopRemoteSessions(destinations: List<CastDestination>): List<Job> {
@@ -2505,6 +2738,17 @@ class AudioCastService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .apply {
+                // Ties the volume session to this notification: a session with a media
+                // notification is one Android treats as a real player. From Android 13 the
+                // media controls take their buttons from the session's PlaybackState, which
+                // is why Stop is also a custom action there (see startVolumeSession).
+                mediaSession?.let { session ->
+                    setStyle(androidx.media.app.NotificationCompat.MediaStyle()
+                        .setMediaSession(MediaSessionCompat.Token.fromToken(session.sessionToken))
+                        .setShowActionsInCompactView(0))
+                }
+            }
             .build()
     }
 
@@ -2562,6 +2806,22 @@ class AudioCastService : Service() {
         private const val KEY_RECEIVER_VOLUME = "receiver_volume_percent"
         private const val DEFAULT_RECEIVER_VOLUME = 50
         private const val VOLUME_STEPS = 30
+        private const val CUSTOM_ACTION_STOP_CAST = "com.aria.ariacast.STOP_CAST"
+        private const val REASSERT_DEBOUNCE_MS = 100L
+        /**
+         * Level the phone's music stream is parked at during system-audio capture. 0 keeps
+         * the phone silent, but a volume-down key at 0 changes nothing the fallback can see.
+         * 1 would make down keys visible too, at the cost of the phone playing the music
+         * along at its lowest step between key presses.
+         */
+        private const val FALLBACK_PARK_LEVEL = 0
+        /** Larger single changes of the phone's stream are not key presses. */
+        private const val FALLBACK_MAX_KEY_DELTA = 2
+        // AudioManager.VOLUME_CHANGED_ACTION and its extras: hidden constants, stable since Android 4.
+        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+        private const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
         private const val PAIRING_PROMPT_TIMEOUT_MS = 180_000L
         
         const val VIDEO_WIDTH = 1280

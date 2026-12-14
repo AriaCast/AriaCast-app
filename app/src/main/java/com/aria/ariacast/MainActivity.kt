@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -257,6 +258,21 @@ class MainActivity : ComponentActivity(), AppController, PluginHost {
     override fun onDestroy() {
         super.onDestroy()
         pluginManager.shutdown()
+    }
+
+    /**
+     * While casting to receivers with remote volume, the volume keys move the receivers when
+     * AriaCast is on screen too. Without this, Android prefers the phone's active music stream
+     * for keys pressed inside an app, which here is the muted local playback.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if (!up && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return super.dispatchKeyEvent(event)
+        val service = _service.value
+        if (service == null || !service.routesVolumeKeys) return super.dispatchKeyEvent(event)
+        // Key repeats (holding the key) step too, like the system volume keys do.
+        if (event.action == KeyEvent.ACTION_DOWN) service.onForegroundVolumeKey(if (up) +1 else -1)
+        return true
     }
 
     // ---------------------------------------------------------------- AppController

@@ -171,6 +171,19 @@
             </intent-filter>
         </service>
 
+        <!-- Publishes the cast target as a media route so the volume keys can reach the
+             receiver (volume/CastRouteProviderService.kt). Its binder only accepts calls from
+             the system; enabled from Android 11, where the API exists. -->
+        <service
+            android:name=".volume.CastRouteProviderService"
+            android:enabled="@bool/cast_route_provider_enabled"
+            android:exported="true"
+            tools:targetApi="30">
+            <intent-filter>
+                <action android:name="android.media.MediaRoute2ProviderService" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".MediaNotificationListener"
             android:label="@string/app_name"

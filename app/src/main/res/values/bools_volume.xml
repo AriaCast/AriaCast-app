@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CastRouteProviderService needs MediaRoute2ProviderService (Android 11). -->
+    <bool name="cast_route_provider_enabled">false</bool>
+</resources>

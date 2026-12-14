@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.aria.ariacast.volume.VolumeKeyPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +30,8 @@ class MediaNotificationListener : NotificationListenerService() {
     private var audioCastService: AudioCastService? = null
     private var isBound = false
     private var activeMediaController: MediaController? = null
+    /** Last playback state seen from [activeMediaController], to tell when it took the session stack's top. */
+    private var lastSourceState: Int? = null
     private var positionUpdateJob: Job? = null
     private var commandCollectionJob: Job? = null
     private var stateObservationJob: Job? = null
@@ -150,7 +153,11 @@ class MediaNotificationListener : NotificationListenerService() {
             activeMediaController = newMediaController
             activeMediaController?.registerCallback(mediaControllerCallback)
             Log.d(TAG, "Switched media controller to: ${newMediaController?.packageName}")
+            lastSourceState = newMediaController?.playbackState?.state
             syncMetadata()
+            newMediaController?.let { c ->
+                audioCastService?.reassertVolumeSession(c.metadata, c.playbackState, "source app is now ${c.packageName}")
+            }
             
             if (activeMediaController?.playbackState?.state == PlaybackState.STATE_PLAYING) {
                 startPositionUpdates()
@@ -184,11 +191,25 @@ class MediaNotificationListener : NotificationListenerService() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             Log.d(TAG, "onMetadataChanged: ${metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)}")
             syncMetadata()
+            // A new track: apps often re-promote their session around it, so take the top back.
+            val c = activeMediaController ?: return
+            audioCastService?.reassertVolumeSession(metadata, c.playbackState,
+                "track change in ${c.packageName} (${metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "?"})")
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             Log.d(TAG, "onPlaybackStateChanged: ${state?.state}")
             syncMetadata()
+            val c = activeMediaController
+            if (state != null && c != null) {
+                val old = lastSourceState
+                lastSourceState = state.state
+                // Only when the source's own change pushed it to the top of the session stack
+                // (the same rule Android applies); otherwise just mirror position/pause.
+                val reason = if (VolumeKeyPolicy.bumpsPriority(old, state.state))
+                    "${c.packageName} state ${old ?: "none"} -> ${state.state}" else null
+                audioCastService?.reassertVolumeSession(c.metadata, state, reason)
+            }
             if (state?.state == PlaybackState.STATE_PLAYING) {
                 startPositionUpdates()
             } else {
