@@ -31,6 +31,7 @@ import com.aria.ariacast.AudioCastService
 import com.aria.ariacast.CastDestination
 import com.aria.ariacast.R
 import com.aria.ariacast.Server
+import com.aria.ariacast.speakerKey
 import com.aria.ariacast.ui.AppController
 import com.aria.ariacast.ui.LeadingIcon
 import com.aria.ariacast.ui.ListGroup
@@ -61,7 +62,10 @@ fun SpeakersInCast(controller: AppController, service: AudioCastService) {
         ListRow(stringResource(R.string.cast_move), leading = { LeadingIcon(Icons.Filled.SwapHoriz) }) { picker = true }
     }
     picker?.let { move ->
-        val candidates = servers.filter { s -> active.none { it.host == s.host && it.platform == s.platform } }
+        // Only DLNA can play to several speakers on one host: the other sessions are tracked by host.
+        val candidates = servers.filter { s ->
+            active.none { if (s.platform == "DLNA") it.speakerKey == s.speakerKey else it.host == s.host && it.platform == s.platform }
+        }
         AlertDialog(
             onDismissRequest = { picker = null },
             title = { Text(stringResource(if (move) R.string.cast_move else R.string.cast_add_speaker)) },

@@ -97,6 +97,7 @@ import com.aria.ariacast.MainActivity
 import com.aria.ariacast.MediaCommand
 import com.aria.ariacast.R
 import com.aria.ariacast.Server
+import com.aria.ariacast.speakerKey
 import com.aria.ariacast.TrackMetadata
 import com.aria.ariacast.companion.CompanionHub
 import com.aria.ariacast.companion.CompanionStatus
@@ -278,7 +279,7 @@ private fun Speakers(controller: AppController, selection: SourceSelection) {
     val context = LocalContext.current
     val active by (service?.activeDestinations ?: remember { MutableStateFlow(emptyList<CastDestination>()) }).collectAsState()
     var addDialog by remember { mutableStateOf(false) }
-    fun isActive(s: Server) = active.any { it.host == s.host && it.platform == s.platform }
+    fun isActive(s: Server) = active.any { it.speakerKey == s.speakerKey }
 
     Column {
         SectionHeader(stringResource(R.string.speakers)) {
