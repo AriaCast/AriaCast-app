@@ -9,6 +9,8 @@ import com.aria.ariacast.MediaCommand
 import com.aria.ariacast.receiver.ReceiverHub
 import com.aria.ariacast.receiver.ReceiverService
 import com.aria.ariacast.sendspin.SendspinCodec
+import com.aria.ariacast.sharesSessionWith
+import com.aria.ariacast.speakerKey
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -103,10 +105,11 @@ object WebRemote {
                                 if (on) ReceiverHub.get(app).start() else ReceiverHub.get(app).stop(); true
                             } ?: false
                             "speaker-add", "speaker-remove" -> {
+                                val id = body?.get("id")?.jsonPrimitive?.contentOrNull
                                 val host = body?.get("host")?.jsonPrimitive?.contentOrNull
                                 val platform = body?.get("platform")?.jsonPrimitive?.contentOrNull
-                                val server = discovery?.servers?.value?.firstOrNull { it.host == host && it.platform == platform }
-                                val active = s?.activeDestinations?.value?.firstOrNull { it.host == host && it.platform == platform }
+                                val server = discovery?.servers?.value?.firstOrNull { if (id != null) it.speakerKey == id else it.host == host && it.platform == platform }
+                                val active = s?.activeDestinations?.value?.firstOrNull { if (id != null) it.speakerKey == id else it.host == host && it.platform == platform }
                                 when {
                                     s == null || s.state.value != CastState.CASTING -> false
                                     call.parameters["action"] == "speaker-add" && server != null -> {
@@ -164,10 +167,10 @@ object WebRemote {
                 put("title", meta?.title); put("artist", meta?.artist); put("album", meta?.album); put("playing", meta?.isPlaying ?: false)
                 put("hasArtwork", s?.artwork?.value != null)
             }
-            putJsonArray("active") { active.forEach { d -> add(buildJsonObject { put("name", d.name); put("host", d.host); put("platform", d.platform) }) } }
+            putJsonArray("active") { active.forEach { d -> add(buildJsonObject { put("id", d.speakerKey); put("name", d.name); put("host", d.host); put("platform", d.platform) }) } }
             putJsonArray("speakers") {
-                discovery?.servers?.value?.filter { srv -> active.none { it.host == srv.host && it.platform == srv.platform } }?.forEach { srv ->
-                    add(buildJsonObject { put("name", srv.name); put("host", srv.host); put("platform", srv.platform) })
+                discovery?.servers?.value?.filter { srv -> active.none { it.sharesSessionWith(srv) } }?.forEach { srv ->
+                    add(buildJsonObject { put("id", srv.speakerKey); put("name", srv.name); put("host", srv.host); put("platform", srv.platform) })
                 }
             }
             putJsonObject("receiver") {

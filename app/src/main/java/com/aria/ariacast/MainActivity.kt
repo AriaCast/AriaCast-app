@@ -282,9 +282,9 @@ class MainActivity : ComponentActivity(), AppController, PluginHost {
         _groups.value = groups
     }
 
-    override fun saveGroup(name: String, hosts: List<String>) {
-        if (name.isBlank() || hosts.isEmpty()) return
-        storeGroups(_groups.value.filter { it.name != name } + CastGroup(name.trim(), hosts))
+    override fun saveGroup(name: String, speakers: List<Server>) {
+        if (name.isBlank() || speakers.isEmpty()) return
+        storeGroups(_groups.value.filter { it.name != name } + CastGroup(name.trim(), speakers.map(::GroupMember)))
     }
 
     override fun deleteGroup(group: CastGroup) = storeGroups(_groups.value.filter { it.name != group.name })
@@ -311,7 +311,7 @@ class MainActivity : ComponentActivity(), AppController, PluginHost {
     /**
      * ariacast://<host>[:<port>][?type=<type>&name=<name>][&ssid=<ssid>&pass=<pass>] links
      * (NFC tags, the receiver's "Scan to cast here" QR code). Tapping the same link while
-     * already casting to that host stops casting. See WifiJoinManager for ssid/pass.
+     * already casting to that speaker stops casting. See WifiJoinManager for ssid/pass.
      */
     private fun handleDeepLink(intent: Intent?) {
         if (intent == null || intent.action != Intent.ACTION_VIEW) return
@@ -332,8 +332,11 @@ class MainActivity : ComponentActivity(), AppController, PluginHost {
 
         lifecycleScope.launch {
             val s = waitForServiceConnection()
-            val activeHost = s?.activeDestinations?.value?.firstOrNull()?.host
-            if (s?.state?.value == CastState.CASTING && activeHost == host) {
+            val playing = s?.activeDestinations?.value?.firstOrNull()
+            val query = SpeakerQuery(host, platform, requestedPort, name)
+            // The same address can be another speaker: then the link switches to that one.
+            val another = playing?.platform == platform && query.find(discoveryManager.servers.value)?.let { it.speakerKey != playing.speakerKey } == true
+            if (s?.state?.value == CastState.CASTING && playing?.host == host && !another) {
                 Toast.makeText(this@MainActivity, getString(R.string.deep_link_stopping, label), Toast.LENGTH_SHORT).show()
                 stopCasting()
                 return@launch
@@ -342,7 +345,7 @@ class MainActivity : ComponentActivity(), AppController, PluginHost {
                 Toast.makeText(this@MainActivity, getString(R.string.deep_link_wifi_failed, ssid), Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val target = resolveDeepLinkTarget(host, requestedPort, platform, name, skipDiscovery = !ssid.isNullOrEmpty())
+            val target = resolveDeepLinkTarget(query, skipDiscovery = !ssid.isNullOrEmpty())
             if (target == null) {
                 Toast.makeText(this@MainActivity, getString(R.string.deep_link_not_found, label), Toast.LENGTH_LONG).show()
                 return@launch
@@ -370,25 +373,24 @@ class MainActivity : ComponentActivity(), AppController, PluginHost {
         }
 
     /** Prefers an already-discovered device (it carries metadata a blind connection can't), else connects directly. */
-    private suspend fun resolveDeepLinkTarget(host: String, requestedPort: Int, platform: String, name: String?, skipDiscovery: Boolean): Server? {
+    private suspend fun resolveDeepLinkTarget(query: SpeakerQuery, skipDiscovery: Boolean): Server? {
         fun directConnect(): Server? {
-            val port = if (requestedPort > 0) requestedPort else defaultPortForDeepLinkPlatform(platform)
+            val host = query.host ?: return null
+            val platform = query.platform ?: return null
+            if (platform == "DLNA") return null // needs the control URL, which only discovery finds
+            val port = if (query.port > 0) query.port else defaultPortForDeepLinkPlatform(platform)
             if (port <= 0) return null
-            return Server(name ?: host, host, port, "1.0", listOf("pcm"), 48000, 2, platform)
+            return Server(query.name ?: host, host, port, "1.0", listOf("pcm"), 48000, 2, platform)
         }
         if (skipDiscovery) return directConnect()
-        fun findMatch(): Server? {
-            val list = discoveryManager.servers.value
-            if (!name.isNullOrEmpty()) list.find { it.name.equals(name, ignoreCase = true) && it.platform == platform }?.let { return it }
-            return list.find { it.host == host && it.platform == platform }
-        }
+        fun findMatch() = query.find(discoveryManager.servers.value)
         findMatch()?.let { return it }
         val deadline = System.currentTimeMillis() + 6000
         while (System.currentTimeMillis() < deadline) {
             delay(400)
             findMatch()?.let { return it }
         }
-        return directConnect()
+        return query.findOnlyCandidate(discoveryManager.servers.value) ?: directConnect()
     }
 
     companion object {

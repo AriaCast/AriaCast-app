@@ -113,7 +113,7 @@ class NfcWriteActivity : ComponentActivity() {
      *  editable afterward, e.g. to override the name before writing the tag. */
     private fun applyDiscoveredServer(server: Server) {
         host = server.host
-        port = server.port.toString()
+        port = server.linkPort.toString()
         name = server.name
         val typeKey = platformToTypeKey(server.platform)
         typeIndex = protocolOptions.indexOfFirst { it.typeKey == typeKey }.coerceAtLeast(0)
@@ -292,7 +292,7 @@ class NfcWriteActivity : ComponentActivity() {
                                 headline = server.name,
                                 supporting = listOfNotNull(server.platform, server.host).joinToString(" · "),
                                 leading = { LeadingIcon(platformIcon(server.platform)) },
-                                selected = host == server.host && port == server.port.toString(),
+                                selected = host == server.host && port == server.linkPort.toString() && protocolOptions[typeIndex].typeKey == platformToTypeKey(server.platform),
                                 onClick = { applyDiscoveredServer(server) },
                             )
                         }

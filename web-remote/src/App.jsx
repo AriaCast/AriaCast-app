@@ -77,15 +77,15 @@ export default function App() {
         <section className="card">
           <h2>Speakers</h2>
           {state.active.map((d) => (
-            <div className="row" key={d.platform + d.host}>
+            <div className="row" key={d.id}>
               <span className="dot on" /> <span className="grow">{d.name} <small className="muted">{label(d.platform)}</small></span>
-              {state.active.length > 1 && <button className="ghost" onClick={() => send('speaker-remove', { host: d.host, platform: d.platform })}>Remove</button>}
+              {state.active.length > 1 && <button className="ghost" onClick={() => send('speaker-remove', { id: d.id, host: d.host, platform: d.platform })}>Remove</button>}
             </div>
           ))}
           {state.speakers.map((d) => (
-            <div className="row" key={d.platform + d.host}>
+            <div className="row" key={d.id}>
               <span className="dot" /> <span className="grow">{d.name} <small className="muted">{label(d.platform)}</small></span>
-              <button className="ghost" onClick={() => send('speaker-add', { host: d.host, platform: d.platform })}>Add</button>
+              <button className="ghost" onClick={() => send('speaker-add', { id: d.id, host: d.host, platform: d.platform })}>Add</button>
             </div>
           ))}
         </section>
