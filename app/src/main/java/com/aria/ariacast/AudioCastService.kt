@@ -692,7 +692,7 @@ class AudioCastService : Service() {
             }
             return
         }
-        val stillInCast = _activeDestinations.value.any { destKey(it) == destKey(dest) }
+        val stillInCast = _activeDestinations.value.any { it.speakerKey == dest.speakerKey }
         if (!SpeakerFeedback.shouldAsk(_state.value == CastState.CASTING, stillInCast, ledger.asked(key), dest.platform)) return
         ledger.markAsked(key, System.currentTimeMillis())
         askAboutSpeaker(dest)
@@ -738,7 +738,6 @@ class AudioCastService : Service() {
 
     /** One job per destination, so speakers can be added or removed while casting. */
     private val destinationJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private fun destKey(d: CastDestination) = "${d.platform}|${d.host}|${d.port}"
 
     private fun launchDestination(scope: CoroutineScope, dest: CastDestination, withVideo: Boolean) {
         val started = SystemClock.elapsedRealtime()
@@ -777,7 +776,7 @@ class AudioCastService : Service() {
             PacketLogger.log(PacketDirection.IN, PacketType.HANDSHAKE,
                 "Session end: ${dest.name} after ${(SystemClock.elapsedRealtime() - started) / 1000} s ($how)", device = dest.host)
         }
-        destinationJobs[destKey(dest)] = job
+        destinationJobs[dest.speakerKey] = job
     }
 
     /**
@@ -786,7 +785,7 @@ class AudioCastService : Service() {
      */
     fun addDestination(dest: CastDestination) {
         val job = sessionJob ?: return
-        if (_activeDestinations.value.any { destKey(it) == destKey(dest) }) return
+        if (_activeDestinations.value.any { it.speakerKey == dest.speakerKey }) return
         val scope = CoroutineScope(Dispatchers.IO + job)
         if ((dest.platform == "DLNA" || dest.platform == "Google Cast") && dlnaHttpServerJob?.isActive != true) {
             startDlnaHttpServer(); startArtworkServer()
@@ -802,12 +801,12 @@ class AudioCastService : Service() {
 
     /** Removes one speaker from the running cast; the others keep playing. */
     fun removeDestination(dest: CastDestination) {
-        val remaining = _activeDestinations.value.filter { destKey(it) != destKey(dest) }
+        val remaining = _activeDestinations.value.filter { it.speakerKey != dest.speakerKey }
         if (remaining.isEmpty()) { stopCasting(); return }
         val teardown = stopRemoteSessions(listOf(dest))
         scope.launch {
             withTimeoutOrNull(3000) { teardown.joinAll() }
-            destinationJobs.remove(destKey(dest))?.cancel()
+            destinationJobs.remove(dest.speakerKey)?.cancel()
             synchronized(airplayStreamers) { airplayStreamers.remove(dest.host) }?.let { runCatching { it.close() } }
             synchronized(castClients) { castClients.remove(dest.host) }?.let { runCatching { it.close() } }
             controlSessions.remove(dest.host)
@@ -2061,9 +2060,9 @@ class AudioCastService : Service() {
                         PacketLogger.log(PacketDirection.OUT, PacketType.METADATA, "Metadata sent to ${dest.name} (Google Cast)", device = dest.host)
                     }
                 } else if (dest.platform == "DLNA") {
-                    if (lastSentMetadata[dest.host] != metadataKey) {
+                    if (lastSentMetadata[dest.speakerKey] != metadataKey) {
                         updateDlnaMetadata(dest, finalMetadata)
-                        lastSentMetadata[dest.host] = metadataKey
+                        lastSentMetadata[dest.speakerKey] = metadataKey
                     }
                 }
             } catch (e: Exception) {}

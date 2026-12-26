@@ -97,6 +97,7 @@ import com.aria.ariacast.MainActivity
 import com.aria.ariacast.MediaCommand
 import com.aria.ariacast.R
 import com.aria.ariacast.Server
+import com.aria.ariacast.speakerKey
 import com.aria.ariacast.TrackMetadata
 import com.aria.ariacast.companion.CompanionHub
 import com.aria.ariacast.companion.CompanionStatus
@@ -278,7 +279,7 @@ private fun Speakers(controller: AppController, selection: SourceSelection) {
     val context = LocalContext.current
     val active by (service?.activeDestinations ?: remember { MutableStateFlow(emptyList<CastDestination>()) }).collectAsState()
     var addDialog by remember { mutableStateOf(false) }
-    fun isActive(s: Server) = active.any { it.host == s.host && it.platform == s.platform }
+    fun isActive(s: Server) = active.any { it.speakerKey == s.speakerKey }
 
     Column {
         SectionHeader(stringResource(R.string.speakers)) {
@@ -446,17 +447,17 @@ private fun Groups(controller: AppController, selection: SourceSelection) {
         }
         groups.forEach { group -> GroupRow(group, servers, onPlay = { controller.castTo(it, selection.source, selection.inputDeviceId) }, onDelete = { controller.deleteGroup(group) }) }
     }
-    if (create) CreateGroupDialog(servers, onSave = { n, h -> controller.saveGroup(n, h); create = false }) { create = false }
+    if (create) CreateGroupDialog(servers, onSave = { n, s -> controller.saveGroup(n, s); create = false }) { create = false }
 }
 
 @Composable
 private fun GroupRow(group: CastGroup, servers: List<Server>, onPlay: (List<Server>) -> Unit, onDelete: () -> Unit) {
-    val online = servers.filter { it.host in group.hosts }
+    val online = group.online(servers)
     var menu by remember { mutableStateOf(false) }
     Box {
         ListRow(
             headline = group.name,
-            supporting = stringResource(R.string.group_online, online.size, group.hosts.size),
+            supporting = stringResource(R.string.group_online, online.size, group.size),
             leading = { LeadingIcon(Icons.Filled.GroupWork) },
             trailing = {
                 IconButton(onClick = { onPlay(online) }, enabled = online.isNotEmpty()) { Icon(Icons.Filled.PlayArrow, stringResource(R.string.play)) }
@@ -473,7 +474,7 @@ private fun GroupRow(group: CastGroup, servers: List<Server>, onPlay: (List<Serv
 }
 
 @Composable
-private fun CreateGroupDialog(servers: List<Server>, onSave: (String, List<String>) -> Unit, onDismiss: () -> Unit) {
+private fun CreateGroupDialog(servers: List<Server>, onSave: (String, List<Server>) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     val selected = remember { mutableStateListOf<String>() }
     AlertDialog(
@@ -484,20 +485,21 @@ private fun CreateGroupDialog(servers: List<Server>, onSave: (String, List<Strin
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.group_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
-                servers.distinctBy { it.host }.forEach { s ->
+                servers.forEach { s ->
+                    val key = s.speakerKey
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .clickable { if (s.host in selected) selected.remove(s.host) else selected.add(s.host) }
+                            .clickable { if (key in selected) selected.remove(key) else selected.add(key) }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = s.host in selected, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-                        Text(s.name)
+                        Checkbox(checked = key in selected, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                        Text("${s.name} (${platformLabel(s.platform)})")
                     }
                 }
             }
         },
-        confirmButton = { TextButton(enabled = name.isNotBlank() && selected.isNotEmpty(), onClick = { onSave(name, selected.toList()) }) { Text(stringResource(R.string.save)) } },
+        confirmButton = { TextButton(enabled = name.isNotBlank() && selected.isNotEmpty(), onClick = { onSave(name, servers.filter { it.speakerKey in selected }) }) { Text(stringResource(R.string.save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }

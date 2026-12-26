@@ -37,7 +37,7 @@ interface AppController {
     /** [platform]: "AriaCast", "AirPlay2", "AirPlay", "Google Cast" or "VBAN"; [extra]: protocol settings ([com.aria.ariacast.ExtraFields]). */
     fun addManualServer(host: String, port: Int, name: String, platform: String, extra: String? = null): Boolean
     fun removeServer(server: Server)
-    fun saveGroup(name: String, hosts: List<String>)
+    fun saveGroup(name: String, speakers: List<Server>)
     fun deleteGroup(group: CastGroup)
     fun requestNotificationAccess()
     fun setMultiroomEnabled(enabled: Boolean)
